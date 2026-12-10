@@ -1,5 +1,7 @@
 # LarpCity (`larp`)
 
+**English** | [繁體中文](README.zh-TW.md)
+
 ## Larp-jason · AMD swap chain
 
 Larp-jason is a community fork based on LarpCity `v1.3.0-amd`. This branch adds optional AMD FidelityFX swap-chain pacing to FSR frame generation.
@@ -8,9 +10,6 @@ Larp-jason is a community fork based on LarpCity `v1.3.0-amd`. This branch adds 
 
 On a supported Radeon card under Windows with SDR output, choose **FSR** (AMD) under **Frame generator**, set **Frame generation** to **2×**, and select **AMD swap chain** under **FSR frame pacing** in F10. Restart the game to apply the pacing choice. The classic menu groups these options under **Picture**, and the new menu groups them under **Frames**.
 
-### FSR 建議設定
-
-在 Windows 使用支援的 Radeon 顯示卡與 SDR 輸出時，若要用 FSR 補幀，建議到 F10 將 **幀生成器** 選為 **FSR**（AMD）、**幀生成** 設為 **2×**，並在 **FSR 補幀節奏** 選 **AMD 交換鏈**。更改配速後重啟遊戲。經典選單在 **畫面**，新版選單在 **影格**。
 
 The default remains Larp pacing. Tested in-game with FSR 2× on an RX 9070 XT. See the [upstream LarpCity project](https://github.com/larpcity/larp) and [larp-amd 4.6.1 reference](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1).
 
