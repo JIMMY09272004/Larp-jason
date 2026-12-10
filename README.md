@@ -13,6 +13,28 @@ On a supported Radeon card under Windows with SDR output, choose **FSR** (AMD) u
 
 The default remains Larp pacing. Tested in-game with FSR 2× on an RX 9070 XT. See the [upstream LarpCity project](https://github.com/larpcity/larp) and [larp-amd 4.6.1 reference](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1).
 
+### In-game testing (author-reported)
+
+Tested on the original `v1.3.0-amd`-based AMD swap-chain build.
+
+| Test environment | Specification |
+|---|---|
+| GPU | AMD Radeon RX 9070 XT (16 GB VRAM) |
+| CPU | AMD Ryzen 7 9850X3D |
+| RAM | 32 GB DDR5 |
+| OS | Windows |
+
+| FSR upscaling preset | Observed in-game FPS |
+|---|---|
+| Ultra Performance | Sustained 80+ FPS, peak 145 FPS |
+| Quality | 60–80 FPS |
+
+- Approximately 5 hours of gameplay without a crash during the reported test session.
+- FSR 4.0 was usable in the tested configuration.
+
+These are author-reported gameplay observations, not a controlled A/B benchmark against Larp pacing. Output resolution, driver version, frame-rate measurement method and 1% lows were not recorded here. FSR 4.0 availability does not establish that the frame-generation provider itself is version 4.0. The port to `v1.3.1-amd-rc.4` still requires separate build and in-game validation.
+
+
 ---
 
 
