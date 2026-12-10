@@ -12,6 +12,28 @@ Larp-jason 是以 LarpCity `v1.3.0-amd` 為基礎的社群分支。此分支為 
 
 預設仍使用 Larp 配速。已在 RX 9070 XT 上以 FSR 2× 進行遊戲內測試。參考 [上游 LarpCity 專案](https://github.com/larpcity/larp)及 [larp-amd 4.6.1 參考版本](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1)。
 
+### 遊戲實測結果（作者回報）
+
+測試版本為原本以 `v1.3.0-amd` 為基礎的 AMD 交換鏈版本。
+
+| 測試環境 | 規格 |
+|---|---|
+| 顯示卡 | AMD Radeon RX 9070 XT（16 GB VRAM） |
+| 處理器 | AMD Ryzen 7 9850X3D |
+| 記憶體 | 32 GB DDR5 |
+| 作業系統 | Windows |
+
+| FSR 升頻模式 | 遊戲內觀察 FPS |
+|---|---|
+| 超級效能（Ultra Performance） | 穩定 80 FPS 以上，最高 145 FPS |
+| 品質（Quality） | 60–80 FPS |
+
+- 約 5 小時遊戲實測期間未發生崩潰。
+- 測試配置可使用 FSR 4.0。
+
+以上為作者回報的遊戲實測觀察，並非與 Larp 配速進行控制變因的 A/B 效能測試。此處尚未記錄輸出解析度、驅動版本、FPS 測量方式與 1% Low。可使用 FSR 4.0 不代表畫格生成供應器本身為 4.0 版。移植至 `v1.3.1-amd-rc.4` 的版本仍須另行編譯及遊戲驗證。
+
+
 ---
 
 [![CI](https://github.com/larpcity/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/larpcity/larp/actions/workflows/ci.yml)
