@@ -17258,26 +17258,39 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::fsrfg::proxy_release_failed() {
+            return None;
+        }
         // The window the swap chain was made for can be destroyed after it
         // (#1325: the title's first window went at frame 3 and another took
         // its place). Presents to a dead window show nothing, so the visible
         // one stayed white: make the swap chain again for the current window.
-        if let Some(p) = presenter.as_ref()
-            && !window_alive(p.hwnd)
-        {
-            tracing::warn!(
-                hwnd = format_args!("{:p}", p.hwnd.0),
-                frame,
-                "swap chain: its window was destroyed; making it again for the title's current window"
-            );
-            // As before a resize: nothing of ours still holds a back buffer.
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
-            // Not the window shown in any more: until a swap chain is made
-            // for another, the helpers that read it find none.
-            SHOWN_IN.store(0, Ordering::Release);
-            *presenter = None;
+        if let Some(p) = presenter.as_ref() {
+            let closed = !window_alive(p.hwnd);
+            let amd_pacing = crate::fsrfg::proxy();
+            let leave_amd = amd_pacing
+                && (crate::fsrfg::proxy_failed() || !crate::fsrfg::proxy_supports(format) || !crate::dlssfg::fsr_selected());
+            if closed || leave_amd {
+                if closed {
+                    tracing::warn!(
+                        hwnd = format_args!("{:p}", p.hwnd.0),
+                        frame,
+                        "swap chain: its window was destroyed; making it again for the title's current window"
+                    );
+                }
+                settle_now(WHY_SYNC);
+                if amd_pacing {
+                    crate::dlssfg::before_swap_chain_replacement();
+                } else {
+                    crate::dlssfg::before_resize();
+                }
+                crate::slfg::resizing();
+                SHOWN_IN.store(0, Ordering::Release);
+                if amd_pacing && !crate::fsrfg::release_proxy() {
+                    return None;
+                }
+                *presenter = None;
+            }
         }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -17294,6 +17307,9 @@ impl Host {
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
+            if crate::fsrfg::proxy() && crate::fsrfg::proxy_failed() {
+                return None;
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -17334,6 +17350,9 @@ impl Host {
         {
             p.meter.frame(p.hwnd);
             return Some(false);
+        }
+        if crate::fsrfg::proxy() && crate::fsrfg::proxy_failed() {
+            return None;
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
@@ -17560,6 +17579,12 @@ impl Host {
             let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
+            let queue = &self.queues[crate::queues::GRAPHICS];
+            let make_swap_chain = || factory.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>();
+            // Finish the fallible list setup before handing the HWND's
+            // swap chain to the FidelityFX runtime.
+            let copy = self.new_list()?;
+            copy.close();
             let swap_chain = match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
@@ -17567,13 +17592,24 @@ impl Host {
                 }
                 Some(Err(e)) => {
                     crate::slfg::swap_chain_made(false, Some(&e));
-                    factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?
+                    make_swap_chain()?
                 }
-                None => factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?,
+                None => {
+                    let amd = if crate::fsrfg::proxy_asked() && self.is_amd() && !on_wine() && crate::dlssfg::fsr_selected() {
+                        if crate::fsrfg::proxy_supports(format) {
+                            crate::fsrfg::create_swap_chain(&factory, queue, hwnd, &desc)
+                        } else {
+                            tracing::info!(format = format.0, "FSR frame generation: AMD pacing uses an SDR swap chain; using Larp pacing");
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match amd {
+                        Some(amd) => amd,
+                        None => make_swap_chain()?,
+                    }
+                }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -17612,8 +17648,6 @@ impl Host {
                 }
                 _ => {}
             }
-            let copy = self.new_list()?;
-            copy.close();
             tracing::info!(
                 width,
                 height,

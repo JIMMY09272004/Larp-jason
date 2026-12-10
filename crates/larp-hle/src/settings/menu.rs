@@ -267,6 +267,11 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     // The first page ends with the menu's style (the way to the new look) and
     // the export and import of the settings.
     if page == TAB_PICTURE {
+        let after_generator = list
+            .iter()
+            .position(|&i| s.opts[i].def.key == "frame_generator")
+            .map_or(list.len(), |i| i + 1);
+        list.insert(after_generator, FSR_FG_PACING_ROW);
         list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW]);
     }
     list
@@ -277,10 +282,12 @@ const STYLE_ROW: usize = usize::MAX;
 /// The settings export and import, rows of the classic panel after the style.
 const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
+/// The FSR frame generation pacing choice, shared with the new look.
+const FSR_FG_PACING_ROW: usize = usize::MAX - 3;
 
 /// Whether a row of a page is one of these and no option.
 fn special(o: usize) -> bool {
-    o >= IMPORT_ROW
+    o >= FSR_FG_PACING_ROW
 }
 
 /// Where `pick` stands in an option's picks: the default first.
@@ -591,6 +598,17 @@ fn act_on(s: &mut State, act: u32) {
     }
     if o == IMPORT_ROW && act & CONFIRM != 0 {
         s.menu.note = Some(share::start_import(s));
+        return;
+    }
+    if o == FSR_FG_PACING_ROW && act & CONFIRM != 0 {
+        let i = super::extra::start(super::extra::FSR_FG_PACING).expect("FSR pacing row");
+        if super::extra::fixed(i) {
+            let var = super::extra::FSR_FG_PROXY;
+            s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
+        } else {
+            let next = usize::from(super::extra::current(s, i) == 0);
+            super::extra::set(s, i, next);
+        }
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
@@ -1270,17 +1288,27 @@ fn show_classic(s: &State) {
         let selected = top + slot == at;
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
-            let (label, value, when) = match o {
-                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now"),
-                EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now"),
-                _ => ("look.share.import.label", "look.share.import.value", "menu.when.now"),
+            let (label, value, when, when_tone) = match o {
+                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now", Tone::Now),
+                EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now", Tone::Now),
+                FSR_FG_PACING_ROW => {
+                    let i = super::extra::start(super::extra::FSR_FG_PACING).expect("FSR pacing row");
+                    let value = super::extra::STARTS[i].values[super::extra::current(s, i)].1;
+                    let (when, when_tone) = if super::extra::fixed(i) {
+                        ("menu.when.env", Tone::Fixed)
+                    } else {
+                        ("menu.when.start", Tone::Later)
+                    };
+                    ("look.start.fsr_fg_pacing.label", value, when, when_tone)
+                }
+                _ => ("look.share.import.label", "look.share.import.value", "menu.when.now", Tone::Now),
             };
             rows.push(row(
                 if selected { Band::Selected } else { Band::Plain },
                 vec![
                     span(LABEL_AT, larp_core::i18n::text(label), tone),
                     span(VALUE_AT, larp_core::i18n::text(value), Tone::Value),
-                    span(WHEN_AT, larp_core::i18n::text(when), Tone::Now),
+                    span(WHEN_AT, larp_core::i18n::text(when), when_tone),
                 ],
             ));
             continue;
@@ -1332,6 +1360,9 @@ fn show_classic(s: &State) {
         (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
         (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
+        (None, Some(FSR_FG_PACING_ROW)) => {
+            wrap(larp_core::i18n::text("look.start.fsr_fg_pacing.about"), (COLUMNS - 2) as usize)
+        }
         (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
         (None, None) => Vec::new(),
     };
@@ -1397,6 +1428,45 @@ fn show_classic(s: &State) {
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn classic_fsr_pacing_keeps_amd_for_the_next_start_and_can_restore_larp() {
+        if std::env::var_os(super::super::extra::FSR_FG_PROXY).is_some() {
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("larp-fsr-pacing-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("scratch folder");
+        let settings = folder.join("settings.ini");
+        let frame_generator = larp_game::settings::SETTINGS
+            .iter()
+            .find(|option| option.key == "frame_generator")
+            .expect("frame generator setting");
+        let mut s = State {
+            path: settings.clone(),
+            file: super::super::file::File::parse(""),
+            opts: vec![super::super::Opt {
+                def: frame_generator,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        s.menu.cursor[TAB_PICTURE] = 1;
+        act_on(&mut s, CONFIRM);
+        let when_enabled = super::super::menu_value(&settings, super::super::extra::FSR_FG_PACING);
+        act_on(&mut s, CONFIRM);
+        let when_restored = super::super::menu_value(&settings, super::super::extra::FSR_FG_PACING);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(when_enabled.as_deref(), Some("amd"));
+        assert_eq!(when_restored, None);
+        assert!(classic(&s));
+    }
 
     #[test]
     fn keys_still_down_after_the_dialog_keep_the_menu_waiting() {
