@@ -12,6 +12,12 @@ Larp-jason 是以 LarpCity `v1.3.0-amd` 為基礎的社群分支。此分支為 
 
 預設仍使用 Larp 配速。已在 RX 9070 XT 上以 FSR 2× 進行遊戲內測試。參考 [上游 LarpCity 專案](https://github.com/larpcity/larp)及 [larp-amd 4.6.1 參考版本](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1)。
 
+### FSR 畫格生成預設版本
+
+本分支的 AMD 畫格生成改為優先使用 **FSR 4.0.2**。`LARP_FSR_FG_VERSION` 未設定、空白或為 `default` 時，會優先選擇執行階段提供的 4.0.2；仍可手動指定 `3.1` 或其他可用版本。若指定的供應器不可用或初始化失敗，保留既有的退回機制。預設配速方式仍為 Larp；選用 AMD 配速時，維持相容的 3.1 交換鏈供應器，它與畫格生成供應器是不同元件。
+
+Windows 發布套件可在 `options.ini` 設定 `fsr_fg_version = 4.0.2`（使用更新後的原始碼編譯版本時，也可使用 `default`），更改後須重新啟動遊戲。發布套件的 `bin/launch.ps1` 與 `options.ini` 未納入此原始碼分支追蹤；本次原始碼修改不會自動更新既有發布的執行檔。
+
 ### 遊戲實測結果（作者回報）
 
 測試版本為原本以 `v1.3.0-amd` 為基礎的 AMD 交換鏈版本。

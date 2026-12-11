@@ -95,9 +95,9 @@ struct OverrideVersion {
     id: u64,
 }
 
-/// The version id `LARP_FSR_FG_VERSION` asks for (`3.1`, `4.0`, `3.1.6`: the first version
-/// the runtime offers whose name holds it), if it names one the card has. `None`: the
-/// runtime picks the newest, as without the switch.
+/// The version id `LARP_FSR_FG_VERSION` asks for (`3.1`, `4.0.2`: the first version
+/// the runtime offers whose name holds it). Unset, blank or `default` prefers 4.0.2.
+/// `None` means the requested provider was unavailable; the caller handles fallback.
 fn pinned_version(library: ffx::Library, proxy: bool) -> Option<(u64, String)> {
     static PINNED: OnceLock<Option<(u64, String)>> = OnceLock::new();
     static PROXY_PINNED: OnceLock<Option<(u64, String)>> = OnceLock::new();
@@ -107,9 +107,8 @@ fn pinned_version(library: ffx::Library, proxy: bool) -> Option<(u64, String)> {
             let asked = std::env::var("LARP_FSR_FG_VERSION").unwrap_or_default();
             let asked = match asked.trim() {
                 value if !value.is_empty() && !value.eq_ignore_ascii_case("default") => value,
-                // Match the tested 3.1 swap chain by default.
-                _ if proxy => "3.1",
-                _ => return None,
+                // Prefer the tested 4.0.2 frame-generation provider in either pacing mode.
+                _ => "4.0.2",
             };
             let offered = ffx::versions(library, ffx::CREATE_FRAMEGENERATION);
             let found = offered.iter().find(|(_, name)| name.contains(asked)).cloned();

@@ -13,6 +13,12 @@ On a supported Radeon card under Windows with SDR output, choose **FSR** (AMD) u
 
 The default remains Larp pacing. Tested in-game with FSR 2× on an RX 9070 XT. See the [upstream LarpCity project](https://github.com/larpcity/larp) and [larp-amd 4.6.1 reference](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1).
 
+### Default FSR frame-generation version
+
+This fork now prefers **FSR 4.0.2** for AMD frame generation. An unset or blank `LARP_FSR_FG_VERSION`, or the value `default`, selects 4.0.2 when the runtime offers it. You can still explicitly select `3.1` or another offered version. If the requested provider is unavailable or fails, the existing fallback behavior applies. Larp remains the default pacing method; optional AMD pacing retains the compatible 3.1 swap-chain provider, which is separate from the frame-generation provider.
+
+For packaged Windows launchers, set `fsr_fg_version = 4.0.2` in `options.ini` (or use `default` with the updated source build). Restart the game after changing the version. The packaged `bin/launch.ps1` and `options.ini` are not tracked in this source branch; existing release binaries are not changed by this source update.
+
 ### In-game testing (author-reported)
 
 Tested on the original `v1.3.0-amd`-based AMD swap-chain build.
