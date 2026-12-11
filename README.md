@@ -31,6 +31,7 @@ Tested on the original `v1.3.0-amd`-based AMD swap-chain build.
 
 - Approximately 5 hours of gameplay without a crash during the reported test session.
 - FSR 4.0 was usable in the tested configuration.
+- In the author's gameplay observations, FSR 4.0.2 delivered approximately 10–20 FPS more than FSR 3.1, with little visible image noise.
 
 These are author-reported gameplay observations, not a controlled A/B benchmark against Larp pacing. Output resolution, driver version, frame-rate measurement method and 1% lows were not recorded here. FSR 4.0 availability does not establish that the frame-generation provider itself is version 4.0. The port to `v1.3.1-amd-rc.4` still requires separate build and in-game validation.
 
