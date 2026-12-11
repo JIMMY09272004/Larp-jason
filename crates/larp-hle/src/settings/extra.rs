@@ -36,6 +36,9 @@ pub(super) struct Start {
 const OFF_ON: &[(&str, &str)] = &[("0", "menu.choice.off"), ("1", "menu.choice.on")];
 const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
 
+pub(super) const FSR_FG_PACING: &str = "fsr_fg_pacing";
+pub(super) const FSR_FG_PROXY: &str = "LARP_FSR_FG_PROXY";
+
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
     Start {
@@ -121,6 +124,12 @@ pub(super) const STARTS: &[Start] = &[
         store: Store::Menu,
         values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
         first: Some("LARP_FG_BACKEND"),
+    },
+    Start {
+        key: FSR_FG_PACING,
+        store: Store::Menu,
+        values: &[("larp", "look.fsr_fg_pacing.larp"), ("amd", "look.fsr_fg_pacing.amd")],
+        first: Some(FSR_FG_PROXY),
     },
     Start {
         key: "perf_overlay",
@@ -293,6 +302,9 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         // (What shows now: F9 changes it too.)
         return larp_gpu::overlay::perf::size() as usize;
     }
+    if o.key == FSR_FG_PACING && fixed(i) {
+        return usize::from(fsr_fg_proxy_requested());
+    }
     match o.store {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
@@ -307,11 +319,16 @@ fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
 
+/// The FSR pacing method requested at the start of this run.
+pub(super) fn fsr_fg_proxy_requested() -> bool {
+    std::env::var(FSR_FG_PROXY).is_ok_and(|v| v.trim() == "1")
+}
+
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
-        Some(var) => env_chooses(std::env::var_os(var).as_deref()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
+        Some(var) => (if var == FSR_FG_PROXY { std::env::var_os(var).is_some() } else { env_chooses(std::env::var_os(var).as_deref()) }) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
         None => false,
     }
 }

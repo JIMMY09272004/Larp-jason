@@ -244,6 +244,11 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
     })
 }
 
+/// Whether the selected generator uses AMD's runtime.
+pub(crate) fn fsr_selected() -> bool {
+    chosen() == Generator::Fsr
+}
+
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
 /// can generate, else FSR where it can.
 fn chosen() -> Generator {
@@ -1166,6 +1171,7 @@ fn ran_in_order(sent: impl Iterator<Item = u64>, finished: u64) -> Vec<usize> {
 struct Pictures {
     kept: ID3D12Resource,
     generated: Vec<ID3D12Resource>,
+    proxy_hudless: Option<ID3D12Resource>,
     over: Vec<(ID3D12Resource, DXGI_FORMAT)>,
     made_for: (u32, u32, i32),
     /// Width, height and format of each of the title's planes over it.
@@ -1177,6 +1183,7 @@ struct Pictures {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Made {
     generator: Generator,
+    proxy: bool,
     /// The pictures' width, height and format.
     picture: (u32, u32, i32),
     render: [u32; 2],
@@ -1381,6 +1388,9 @@ struct Presenting {
     interval: Duration,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
+    proxy_rect: Option<[i32; 4]>,
+    /// After a proxy failure, resume Larp pacing until generation is restarted.
+    proxy_failed: bool,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -1431,6 +1441,8 @@ impl Presenting {
             last: None,
             interval: Duration::from_micros(33_333),
             earlier: None,
+            proxy_rect: None,
+            proxy_failed: false,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -1534,8 +1546,8 @@ impl Presenting {
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
-        let Some(pictures) = self.pictures.clone() else { return };
+    fn show(&mut self, host: &Host, shown: Shown, proxy_ui: Option<crate::fsrfg::PresentUi>) -> bool {
+        let Some(pictures) = self.pictures.clone() else { return false };
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
@@ -1545,12 +1557,14 @@ impl Presenting {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
             self.swap_chain.GetBuffer::<ID3D12Resource>(index)
         };
-        let Ok(back) = back else { return };
+        let Ok(back) = back else { return false };
         let (size, format) = self.window;
+        let via_proxy = proxy_ui.is_some();
+        let viewport = proxy_ui.as_ref().map_or_else(|| crate::planes::aspect_viewport(size), |ui| ui.viewport);
         // Copied where it has the window's size, drawn stretched where not.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
             && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport(size).is_none();
+            && viewport.is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let ran = self.run(host, CARD_SHOWN, |list, _| {
@@ -1570,16 +1584,25 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     list.CopyResource(&back, source);
                 }
-                if !whole || !pictures.over.is_empty() {
+                if !whole || (!via_proxy && !pictures.over.is_empty()) {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        if via_proxy {
+                            let target = host.rtv(0, Some(&back), None);
+                            crate::planes::record_to(
+                                host, list, target, size, format, source, DXGI_FORMAT(pictures.made_for.2), false, viewport,
+                            );
+                        } else {
+                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        }
                     }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                    if !via_proxy {
+                        for (plane, viewed) in &pictures.over {
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        }
                     }
                 }
-                if crate::overlay::shown() {
+                if !via_proxy && crate::overlay::shown() {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
@@ -1591,20 +1614,54 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
+            if via_proxy {
+                crate::fsrfg::set_interface(proxy_ui);
+            }
+            let result = self.present();
+            if via_proxy {
+                if let Some(error) = crate::fsrfg::take_generation_error() {
+                    self.fall_back_from_proxy(&format!("the generation callback returned FidelityFX {error}"));
+                } else if result.is_err() {
+                    self.fall_back_from_proxy(&format!("Present returned {:#010x}", result.0 as u32));
+                }
+            }
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
-            if !(shown == Shown::Generated(0) && pace_from_made()) {
+            if !(via_proxy || shown == Shown::Generated(0) && pace_from_made()) {
                 self.meter.shown(shown, 0, Instant::now());
             }
         }
+        ran
     }
 
-    fn present(&self) {
+    fn pause_fsr_proxy(&mut self) {
+        if let Some(feature) = &self.feature
+            && feature.made_for.proxy
+            && let Of::Fsr(context) = &feature.of
+            && !context.pause_proxy()
+            && let Some(pictures) = self.pictures.take()
+        {
+            // FidelityFX can still have GPU work referencing these textures.
+            std::mem::forget(pictures);
+        }
+    }
+
+    fn fall_back_from_proxy(&mut self, reason: &str) {
+        self.pause_fsr_proxy();
+        self.proxy_failed = true;
+        self.proxy_rect = None;
+        self.anew = true;
+        self.earlier = None;
+        tracing::warn!(reason, "FSR frame generation: AMD pacing failed; resuming Larp pacing");
+    }
+
+    fn present(&self) -> windows::core::HRESULT {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        let result = unsafe { self.swap_chain.Present(0, crate::host::present_flags()) };
+        crate::host::presented(result);
         PRESENTED.fetch_add(1, Relaxed);
+        result
     }
 
     /// The title's next frame is here: of what still waits, the generated
@@ -1619,7 +1676,7 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept);
+                    self.show(host, Shown::Kept, None);
                 }
             }
         }
@@ -1637,12 +1694,20 @@ impl Presenting {
 
     /// Our pictures for a frame of this size and format, with `count`
     /// generated ones, and our copies for the planes `over` it.
-    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
+    fn pictures_for(
+        &mut self,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+        count: usize,
+        over: &[Over],
+        proxy_hudless: Option<&ID3D12Resource>,
+    ) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
         let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
-        {
+        if let Some(p) = self.pictures.as_ref().filter(|p| {
+            p.made_for == key && p.generated.len() == count && p.over_for == over_for
+                && p.proxy_hudless.is_some() == proxy_hudless.is_some()
+        }) {
             return Some(p.clone());
         }
         let desc = D3D12_RESOURCE_DESC {
@@ -1669,7 +1734,15 @@ impl Presenting {
                 Some((texture(&desc, OVER_REST)?, plane.1))
             })
             .collect::<Option<Vec<_>>>()?;
-        let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
+        let proxy_hudless = if let Some(source) = proxy_hudless {
+            let (mut desc, _) = describe(source);
+            desc.Alignment = 0;
+            desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+            Some(texture(&desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)?)
+        } else {
+            None
+        };
+        let made = Arc::new(Pictures { kept, generated, proxy_hudless, over, made_for: key, over_for });
         if let Some(old) = self.pictures.replace(made.clone()) {
             self.retire(Box::new(old));
         }
@@ -1697,6 +1770,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             DXGI_FORMAT(picture.2),
             render,
             made.flags,
+            made.proxy,
         ) {
             Ok(context) => Some(Of::Fsr(context)),
             Err(why) => {
@@ -2151,6 +2225,7 @@ fn switch(
             // The last frame's own picture before the caller presents this
             // one; then nothing of ours runs when all of it is released.
             p.catch_up(host);
+            p.pause_fsr_proxy();
             p.wait();
             p.land();
         }
@@ -2162,6 +2237,8 @@ fn switch(
     }
     match presenting {
         Some(p) => {
+            p.pause_fsr_proxy();
+            p.proxy_rect = None;
             p.anew = true;
             p.earlier = None;
             p.failures = 0;
@@ -2221,7 +2298,7 @@ pub(crate) fn present(
     let mut presenting = held(&PRESENTING);
     let _zone = larp_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
-    if each == 0 {
+    if each == 0 || (crate::fsrfg::proxy() && crate::fsrfg::proxy_failed()) {
         return false;
     }
     let generator = target.0;
@@ -2249,6 +2326,7 @@ pub(crate) fn present(
         counter.fetch_add(1, Relaxed);
         p.anew = true;
         p.earlier = None;
+        p.pause_fsr_proxy();
         false
     };
     if plain {
@@ -2286,9 +2364,16 @@ pub(crate) fn present(
         }
     }
     let failed = &FAILED[generator.index()];
-    let picture = (size[0], size[1], format.0);
+    let proxy = generator == Generator::Fsr
+        && crate::fsrfg::proxy()
+        && crate::fsrfg::proxy_supports(format)
+        && !p.proxy_failed;
+    let viewport = proxy.then(|| crate::planes::aspect_viewport(window)).flatten();
+    let (display_size, rect) = crate::fsrfg::frame_geometry(size, proxy.then_some(window), viewport);
+    let picture = (display_size[0], display_size[1], format.0);
     let wanted = Made {
         generator,
+        proxy,
         picture,
         render: inputs.render,
         flags: match generator {
@@ -2301,25 +2386,59 @@ pub(crate) fn present(
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
-        give_up(
-            generator,
-            format_args!("no textures for the generated frames"),
-            || None,
-        );
+    // The capture is taken before the title's UI composite. In proxy mode it
+    // must also match the size and colour processing of the composed picture.
+    let hudless = hudless.filter(|texture| {
+        if !over.is_empty() {
+            return false;
+        }
+        if !proxy {
+            return true;
+        }
+        // SAFETY: the capture ring gave us a live resource.
+        let desc = unsafe { texture.GetDesc() };
+        size == display_size
+            && viewport.is_none()
+            && !crate::planes::exposure_active()
+            && desc.Format == format
+            && [desc.Width as u32, desc.Height] == display_size
+    });
+    let proxy_panels = if proxy && crate::overlay::shown() {
+        crate::overlay::prepare(host, format, window[0], window[1])
+    } else {
+        None
+    };
+    let count = if proxy { 0 } else { each as usize };
+    let proxy_hudless = if proxy { hudless.as_ref() } else { None };
+    let Some(pictures) = p.pictures_for(size, format, count, over, proxy_hudless) else {
+        if proxy {
+            p.fall_back_from_proxy("could not allocate the AMD pacing textures");
+        } else {
+            give_up(generator, format_args!("no textures for the generated frames"), || None);
+        }
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
-    let earlier = p.earlier.unwrap_or(view);
+    if proxy
+        && let Err(result) = crate::fsrfg::finish_interface(proxy_panels.as_ref(), pictures.proxy_hudless.as_ref())
+    {
+        p.fall_back_from_proxy(&format!("finishing the previous interface returned FidelityFX {result}"));
+        return aside(p, failed);
+    }
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
+    if feature.is_none() {
+        p.pause_fsr_proxy();
+        if proxy && crate::fsrfg::proxy_failed() {
+            return aside(p, failed);
+        }
+    }
+    let rect_changed = proxy && p.proxy_rect != Some(rect);
+    let reset = p.anew || inputs.reset || p.earlier.is_none() || rect_changed || (proxy && feature.is_none());
+    let earlier = p.earlier.unwrap_or(view);
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
-    // The colour without the interface is only wanted where the interface is no
-    // plane of the present ([`crate::hudless`]).
-    let hudless = if over.is_empty() { hudless } else { None };
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -2356,10 +2475,22 @@ pub(crate) fn present(
                     .iter()
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
-                list.ResourceBarrier(&to_write);
-                // The colour without the interface, read by the evaluation
-                // (ours, a copy's destination at rest).
-                if let Some(hudless) = &hudless {
+                if !to_write.is_empty() {
+                    list.ResourceBarrier(&to_write);
+                }
+                // The proxy reads after Prepare, so keep a copy that the
+                // title's capture ring cannot recycle during Present.
+                if let (Some(source), Some(copy)) = (&hudless, &pictures.proxy_hudless) {
+                    list.ResourceBarrier(&[
+                        transition(source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                        transition(copy, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                    ]);
+                    list.CopyResource(copy, source);
+                    list.ResourceBarrier(&[
+                        transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                        transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                    ]);
+                } else if !proxy && let Some(hudless) = &hudless {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_COPY_DEST,
@@ -2405,8 +2536,9 @@ pub(crate) fn present(
                             depth: &inputs.copies.depth,
                             vectors: &inputs.copies.vectors,
                             picture: bare.unwrap_or(&pictures.kept),
-                            output: &pictures.generated[0],
-                            size,
+                            output: pictures.generated.first(),
+                            rect,
+                            proxy,
                             format,
                             render: inputs.render,
                             jitter: inputs.jitter,
@@ -2419,7 +2551,7 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
-                            hudless: hudless.as_ref(),
+                            hudless: if proxy { hudless.as_ref().and(pictures.proxy_hudless.as_ref()) } else { hudless.as_ref() },
                         };
                         failure = context.generate(list, &frame).err();
                         if let (None, Some(bare)) = (&failure, bare) {
@@ -2454,8 +2586,10 @@ pub(crate) fn present(
                     .iter()
                     .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
                     .collect();
-                list.ResourceBarrier(&to_show);
-                if let Some(hudless) = &hudless {
+                if !to_show.is_empty() {
+                    list.ResourceBarrier(&to_show);
+                }
+                if !proxy && let Some(hudless) = &hudless {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -2476,6 +2610,15 @@ pub(crate) fn present(
         }
         Some(None) => p.refused = Some(wanted),
         None => {}
+    }
+    if proxy && (!ran || feature.is_none() || failure.is_some()) {
+        let why = failure.as_deref().unwrap_or(if ran {
+            "the FidelityFX context could not be made"
+        } else {
+            "the preparation list did not run"
+        });
+        p.fall_back_from_proxy(why);
+        return aside(p, failed);
     }
     if !ran {
         // Nothing of ours ran: the caller's copy shows the frame.
@@ -2514,7 +2657,7 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
-        p.show(host, Shown::Kept);
+        p.show(host, Shown::Kept, None);
         return true;
     }
     p.failures = 0;
@@ -2523,9 +2666,28 @@ pub(crate) fn present(
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     crate::host::frames_generated();
+    if proxy {
+        let ui = crate::fsrfg::PresentUi {
+            planes: pictures.over.clone(),
+            panels: proxy_panels,
+            hudless: hudless.as_ref().and(pictures.proxy_hudless.clone()),
+            size: window,
+            format,
+            viewport,
+        };
+        if !p.show(host, Shown::Kept, Some(ui)) {
+            p.fall_back_from_proxy("could not submit the picture to AMD's swap chain");
+            return aside(p, failed);
+        }
+        if rect_changed {
+            tracing::info!(source = ?size, back_buffer = ?display_size, ?rect, "FSR frame generation: proxy input geometry");
+        }
+        p.proxy_rect = Some(rect);
+        return true;
+    }
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
-    p.show(host, Shown::Generated(0));
+    p.show(host, Shown::Generated(0), None);
     // The steps start when the card has made that picture (`pacer`).
     p.anchor = pace_from_made().then_some((p.sent, now));
     let step = p.interval / (each + 1);
@@ -2548,7 +2710,21 @@ pub(crate) fn before_resize() {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
+    p.pause_fsr_proxy();
     p.wait();
+}
+
+/// A replacement swap chain needs all references to the old one released.
+pub(crate) fn before_swap_chain_replacement() {
+    let mut presenting = held(&PRESENTING);
+    if let Some(mut p) = presenting.take() {
+        DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+        p.pause_fsr_proxy();
+        p.wait();
+        p.land();
+    }
+    GENERATED_EACH.store(0, Relaxed);
+    RUNNING.store(0, Relaxed);
 }
 
 /// Whether the steps between shown pictures start when the card has made
@@ -2796,7 +2972,7 @@ fn pacer() {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
                         p.meter.skipped += skipped;
-                        p.show(host, shown);
+                        p.show(host, shown, None);
                     }
                     presenting
                 }
