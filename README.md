@@ -1,5 +1,9 @@
 # LarpCity (`larp`)
 
+[English](https://github.com/JIMMY09272004/Larp-jason/blob/v1.3.0-amd-swap-chain/README.md) | [繁體中文](https://github.com/JIMMY09272004/Larp-jason/blob/v1.3.0-amd-swap-chain/README.zh-TW.md)
+
+> **Larp-jason AMD swap-chain build:** See the [AMD development branch](https://github.com/JIMMY09272004/Larp-jason/tree/v1.3.0-amd-swap-chain) for FSR 4.0.2 settings, source changes and gameplay test results. This `main` branch retains the upstream baseline.
+
 [![CI](https://github.com/larpcity/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/larpcity/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/larpcity/larp?label=latest%20stable)](https://github.com/larpcity/larp/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
